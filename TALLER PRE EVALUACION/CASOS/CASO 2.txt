@@ -1,0 +1,151 @@
+--elimino el esquema public por defecto--
+DROP SCHEMA PUBLIC;
+--Crear el esquama--
+CREATE SCHEMA IF NOT EXISTS huellitas;
+SET search_path TO huellitas, pg_catalog;
+
+-- dominios----
+CREATE DOMAIN huellitas.dom_telefono AS VARCHAR(10)
+    CHECK (VALUE ~ '^3[0-9]{9}$');
+
+CREATE DOMAIN huellitas.dom_peso AS NUMERIC(5,2)
+    CHECK (VALUE BETWEEN 0.1 AND 120);
+
+CREATE DOMAIN huellitas.dom_valor AS NUMERIC(10,2)
+    CHECK (VALUE >= 0);
+
+CREATE DOMAIN huellitas.dom_texto_no_vacio AS VARCHAR(120)
+    CHECK (LENGTH(TRIM(VALUE)) > 0);
+
+--los enum
+CREATE TYPE huellitas.especie AS ENUM ('perro', 'gato', 'ave', 'conejo', 'otro');
+CREATE TYPE huellitas.sexo_mascota AS ENUM ('macho', 'hembra');
+CREATE TYPE huellitas.tipo_consulta AS ENUM ('general', 'urgencia', 'control', 'cirugia', 'vacunacion');
+
+--tablas----
+CREATE TABLE IF NOT EXISTS huellitas.propietario (
+    documento VARCHAR(20) PRIMARY KEY,
+    nombres huellitas.dom_texto_no_vacio NOT NULL,
+    apellidos huellitas.dom_texto_no_vacio NOT NULL,
+    telefono huellitas.dom_telefono NOT NULL,
+    direccion VARCHAR(150) NOT NULL CHECK (LENGTH(TRIM(direccion)) > 0),
+    barrio VARCHAR(100) NOT NULL CHECK (LENGTH(TRIM(barrio)) > 0)
+);
+
+CREATE TABLE IF NOT EXISTS huellitas.mascota (
+    id SERIAL PRIMARY KEY,
+    nombre huellitas.dom_texto_no_vacio NOT NULL,
+    especie huellitas.especie NOT NULL,
+    raza VARCHAR(80) NOT NULL CHECK (LENGTH(TRIM(raza)) > 0),
+    sexo huellitas.sexo_mascota NOT NULL,
+    fecha_nacimiento DATE NOT NULL CHECK (fecha_nacimiento <= CURRENT_DATE),
+    peso_kg huellitas.dom_peso NOT NULL,
+    propietario_documento VARCHAR(20) NOT NULL,
+    CONSTRAINT fk_mascota_propietario
+        FOREIGN KEY (propietario_documento) REFERENCES huellitas.propietario(documento)
+);
+
+CREATE TABLE IF NOT EXISTS huellitas.veterinario (
+    id SERIAL PRIMARY KEY,
+    tarjeta_profesional VARCHAR(40) NOT NULL UNIQUE CHECK (LENGTH(TRIM(tarjeta_profesional)) > 0),
+    nombres huellitas.dom_texto_no_vacio NOT NULL,
+    apellidos huellitas.dom_texto_no_vacio NOT NULL,
+    especialidad VARCHAR(100) NOT NULL CHECK (LENGTH(TRIM(especialidad)) > 0)
+);
+
+CREATE TABLE IF NOT EXISTS huellitas.consulta (
+    id SERIAL PRIMARY KEY,
+    mascota_id INT NOT NULL,
+    veterinario_id INT NOT NULL,
+    fecha_hora TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP CHECK (fecha_hora <= CURRENT_TIMESTAMP),
+    motivo TEXT NOT NULL CHECK (LENGTH(TRIM(motivo)) > 0),
+    diagnostico TEXT NOT NULL CHECK (LENGTH(TRIM(diagnostico)) > 0),
+    tipo_consulta huellitas.tipo_consulta NOT NULL,
+    valor huellitas.dom_valor NOT NULL,
+    CONSTRAINT fk_consulta_mascota
+        FOREIGN KEY (mascota_id) REFERENCES huellitas.mascota(id),
+    CONSTRAINT fk_consulta_veterinario
+        FOREIGN KEY (veterinario_id) REFERENCES huellitas.veterinario(id)
+);
+
+CREATE TABLE IF NOT EXISTS huellitas.vacuna_aplicada (
+    id SERIAL PRIMARY KEY,
+    consulta_id INT NOT NULL,
+    nombre_vacuna VARCHAR(100) NOT NULL CHECK (LENGTH(TRIM(nombre_vacuna)) > 0),
+    dosis VARCHAR(50) NOT NULL CHECK (LENGTH(TRIM(dosis)) > 0),
+    fecha_proxima DATE,
+    CONSTRAINT fk_vacuna_consulta
+        FOREIGN KEY (consulta_id) REFERENCES huellitas.consulta(id),
+    CONSTRAINT chk_fecha_proxima_futura
+        CHECK (fecha_proxima IS NULL OR fecha_proxima > CURRENT_DATE)
+);
+
+--validación entre fecha_proxima de vacuna y fecha_hora de consulta
+CREATE OR REPLACE FUNCTION huellitas.fn_validar_fecha_proxima_vacuna()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_fecha_consulta DATE;
+BEGIN
+    IF NEW.fecha_proxima IS NOT NULL THEN
+        SELECT c.fecha_hora::DATE
+          INTO v_fecha_consulta
+          FROM huellitas.consulta c
+         WHERE c.id = NEW.consulta_id;
+
+        IF v_fecha_consulta IS NOT NULL AND NEW.fecha_proxima <= v_fecha_consulta THEN
+            RAISE EXCEPTION 'La fecha_proxima (%) debe ser mayor que la fecha de la consulta (%)',
+                NEW.fecha_proxima, v_fecha_consulta;
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_validar_fecha_proxima_vacuna
+BEFORE INSERT OR UPDATE OF consulta_id, fecha_proxima ON huellitas.vacuna_aplicada
+FOR EACH ROW
+EXECUTE FUNCTION huellitas.fn_validar_fecha_proxima_vacuna();
+
+--inserción de datos coherentes---
+
+-- Propietarios---
+INSERT INTO huellitas.propietario (documento, nombres, apellidos, telefono, direccion, barrio) VALUES
+('1061701234', 'Valentina', 'Hoyos Mera', '3154829104', 'Calle 18N # 9-45', 'Ciudad Jardín'),
+('1061745890', 'Andrés Felipe', 'Caicedo Paz', '3187302241', 'Carrera 11 # 68-12', 'Los Faroles'),
+('76312984', 'Sandra Milena', 'Ruiz Velasco', '3206194850', 'Calle 5 # 14-28', 'Centro'),
+('1002948172', 'Mateo', 'Gómez Valencia', '3128945107', 'Carrera 17 # 22N-19', 'La Esmeralda'),
+('1061812309', 'Camila Andrea', 'Trochez Ortiz', '3165048823', 'Calle 25N # 4-10', 'Alfonso López');
+
+--mascotas--
+INSERT INTO huellitas.mascota (nombre, especie, raza, sexo, fecha_nacimiento, peso_kg, propietario_documento) VALUES
+('Max', 'perro', 'Criollo', 'macho', '2022-04-15', 16.40, '1061701234'),
+('Misu', 'gato', 'Doméstico pelo corto', 'hembra', '2023-08-10', 4.15, '1061745890'),
+('Piolín', 'ave', 'Canario', 'macho', '2024-02-20', 0.12, '76312984'),
+('Nube', 'conejo', 'Cabeza de león', 'hembra', '2024-06-05', 1.85, '1002948172'),
+('Toby', 'perro', 'Beagle', 'macho', '2021-11-30', 11.20, '1061812309');
+
+--los veterinarios--
+INSERT INTO huellitas.veterinario (tarjeta_profesional, nombres, apellidos, especialidad) VALUES
+('TP-VET-20419', 'Laura Sofía', 'Mosquera Díaz', 'Medicina interna y vacunación'),
+('TP-VET-20884', 'Sebastián', 'Quintero López', 'Cirugía y urgencias'),
+('TP-VET-21105', 'Natalia', 'Arboleda Muñoz', 'Dermatología y pequeños animales'),
+('TP-VET-21530', 'Juan David', 'Paredes Bolaños', 'Animales no convencionales y exóticos'),
+('TP-VET-21972', 'Paola Andrea', 'Chantre Solarte', 'Preventiva y nutrición clínica');
+
+-- Consultas-----
+INSERT INTO huellitas.consulta (mascota_id, veterinario_id, fecha_hora, motivo, diagnostico, tipo_consulta, valor) VALUES
+(1, 1, '2026-10-12 09:30:00', 'Refuerzo anual de vacunas y chequeo general', 'Paciente sano, esquema de vacunación al día', 'vacunacion', 75000.00),
+(2, 3, '2026-10-18 15:10:00', 'Prurito leve en orejas y control de peso', 'Otitis externa leve sin infección severa', 'control', 60000.00),
+(3, 4, '2026-11-03 11:00:00', 'Revisión de plumaje y desparasitación preventiva', 'Ave activa con buen estado nutricional', 'general', 50000.00),
+(4, 4, '2026-11-10 16:20:00', 'Inapetencia de 24 horas y revisión digestiva', 'Estasis gastrointestinal leve en recuperación', 'urgencia', 95000.00),
+(5, 2, '2026-11-22 08:45:00', 'Limpieza dental profiláctica programada', 'Sarro moderado, procedimiento sin complicaciones', 'cirugia', 240000.00);
+
+-- Vacunas aplicadas--
+INSERT INTO huellitas.vacuna_aplicada (consulta_id, nombre_vacuna, dosis, fecha_proxima) VALUES
+(1, 'Antirrábica canina', '1 ml SC', '2027-10-12'),
+(1, 'Séxtuple canina (refuerzo)', '1 ml SC', '2027-10-12'),
+(2, 'Triple felina', '1 ml SC', '2027-10-18'),
+(3, 'Polivalente aviar preventiva', '0.1 ml IM', '2027-05-03'),
+(5, 'Bordetella + Parainfluenza', '1 ml IN', '2027-05-22');

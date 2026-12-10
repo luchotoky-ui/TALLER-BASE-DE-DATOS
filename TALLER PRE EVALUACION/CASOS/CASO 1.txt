@@ -1,0 +1,74 @@
+--elimino el esquema public de defecto--
+DROP SCHEMA PUBLIC;
+--creo el esquema base para la base de datos--
+CREATE SCHEMA IF NOT EXISTS coperativa;
+SET search_path TO coperativa, pg_catalog;
+
+CREATE DOMAIN coperativa.dom_texto_no_vacio AS VARCHAR(120)
+    CHECK (LENGTH(TRIM(VALUE)) > 0);
+
+CREATE DOMAIN coperativa.dom_documento AS VARCHAR(30)
+    CHECK (LENGTH(TRIM(VALUE)) >= 5);
+
+CREATE DOMAIN coperativa.dom_correo AS VARCHAR(150)
+    CHECK (VALUE ~* '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$');
+
+CREATE DOMAIN coperativa.dom_positivo_decimal AS DECIMAL(12,2)
+    CHECK (VALUE > 0);
+
+CREATE DOMAIN coperativa.dom_no_negativo_decimal AS DECIMAL(14,2)
+    CHECK (VALUE >= 0);
+
+CREATE DOMAIN coperativa.dom_altitud_msnm AS INT
+    CHECK (VALUE BETWEEN 0 AND 6000);
+
+CREATE TYPE coperativa.variedad_cafe AS ENUM ('Castillo', 'Colombia', 'Caturra', 'Borbon', 'Tabi', 'Geisha');
+CREATE TYPE coperativa.proceso_cafe AS ENUM ('Lavado', 'Honey', 'Natural');
+CREATE TYPE coperativa.estado_lote AS ENUM ('Pendiente', 'En revision', 'Aprobado', 'Pagado', 'Rechazado');
+CREATE TYPE coperativa.medio_pago_tipo AS ENUM ('Efectivo', 'Transferencia', 'PSE', 'Cheque');
+
+CREATE TABLE IF NOT EXISTS coperativa.productor (
+    documento coperativa.dom_documento PRIMARY KEY,
+    nombres coperativa.dom_texto_no_vacio NOT NULL,
+    apellidos coperativa.dom_texto_no_vacio NOT NULL,
+    telefono VARCHAR(25) CHECK (telefono IS NULL OR LENGTH(TRIM(telefono)) >= 7),
+    correo coperativa.dom_correo UNIQUE,
+    municipio coperativa.dom_texto_no_vacio NOT NULL,
+    fecha_afiliacion DATE NOT NULL CHECK (fecha_afiliacion <= CURRENT_DATE)
+);
+
+CREATE TABLE IF NOT EXISTS coperativa.finca (
+    id SERIAL PRIMARY KEY,
+    nombre coperativa.dom_texto_no_vacio NOT NULL,
+    vereda VARCHAR(100) CHECK (vereda IS NULL OR LENGTH(TRIM(vereda)) > 0),
+    municipio coperativa.dom_texto_no_vacio NOT NULL,
+    altitud_msnm coperativa.dom_altitud_msnm,
+    hectareas DECIMAL(8,2) NOT NULL CHECK (hectareas > 0),
+    documento_productor coperativa.dom_documento NOT NULL,
+    CONSTRAINT fk_finca_productor
+        FOREIGN KEY (documento_productor) REFERENCES coperativa.productor(documento)
+);
+
+CREATE TABLE IF NOT EXISTS coperativa.lote_cafe (
+    id SERIAL PRIMARY KEY,
+    finca_id INT NOT NULL,
+    fecha_entrega DATE NOT NULL CHECK (fecha_entrega <= CURRENT_DATE),
+    kilos DECIMAL(10,2) NOT NULL CHECK (kilos > 0),
+    variedad coperativa.variedad_cafe NOT NULL,
+    proceso coperativa.proceso_cafe NOT NULL,
+    factor_rendimiento DECIMAL(6,2) CHECK (factor_rendimiento IS NULL OR factor_rendimiento > 0),
+    estado coperativa.estado_lote NOT NULL DEFAULT 'Pendiente',
+    CONSTRAINT fk_lote_finca
+        FOREIGN KEY (finca_id) REFERENCES coperativa.finca(id)
+);
+
+CREATE TABLE IF NOT EXISTS coperativa.pago (
+    id SERIAL PRIMARY KEY,
+    lote_id INT NOT NULL,
+    fecha_pago DATE NOT NULL CHECK (fecha_pago <= CURRENT_DATE),
+    valor_kilo coperativa.dom_positivo_decimal NOT NULL,
+    valor_total coperativa.dom_no_negativo_decimal NOT NULL,
+    medio_pago coperativa.medio_pago_tipo NOT NULL,
+    CONSTRAINT fk_pago_lote
+        FOREIGN KEY (lote_id) REFERENCES coperativa.lote_cafe(id)
+);

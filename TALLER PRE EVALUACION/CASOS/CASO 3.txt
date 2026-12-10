@@ -1,0 +1,147 @@
+---elimino el esquema public de defecto--
+DROP SCHEMA PUBLIC;
+
+
+-- Crear el esquema---
+CREATE SCHEMA IF NOT EXISTS fuerza_pacifico;
+SET search_path TO fuerza_pacifico, pg_catalog;
+
+--Dominios---
+CREATE DOMAIN fuerza_pacifico.dom_precio AS NUMERIC(10,2)
+    CHECK (VALUE > 0);
+
+CREATE DOMAIN fuerza_pacifico.dom_documento AS VARCHAR(12)
+    CHECK (VALUE ~ '^[0-9]+$' AND LENGTH(VALUE) BETWEEN 6 AND 12);
+
+CREATE DOMAIN fuerza_pacifico.dom_texto_no_vacio AS VARCHAR(120)
+    CHECK (LENGTH(TRIM(VALUE)) > 0);
+
+--ENUM--
+CREATE TYPE fuerza_pacifico.estado_socio AS ENUM ('activo', 'inactivo', 'suspendido');
+CREATE TYPE fuerza_pacifico.tipo_plan AS ENUM ('mensual', 'trimestral', 'semestral', 'anual');
+CREATE TYPE fuerza_pacifico.turno AS ENUM ('manana', 'tarde', 'noche');
+CREATE TYPE fuerza_pacifico.genero AS ENUM ('femenino', 'masculino', 'otro');
+
+--Tabla--
+CREATE TABLE IF NOT EXISTS fuerza_pacifico.socio (
+    id SERIAL PRIMARY KEY,
+    documento fuerza_pacifico.dom_documento NOT NULL UNIQUE,
+    nombres fuerza_pacifico.dom_texto_no_vacio NOT NULL,
+    apellidos fuerza_pacifico.dom_texto_no_vacio NOT NULL,
+    fecha_nacimiento DATE NOT NULL,
+    genero fuerza_pacifico.genero NOT NULL,
+    telefono VARCHAR(20) NOT NULL CHECK (LENGTH(TRIM(telefono)) >= 7),
+    estado fuerza_pacifico.estado_socio NOT NULL DEFAULT 'activo'
+);
+
+CREATE TABLE IF NOT EXISTS fuerza_pacifico.plan (
+    id SERIAL PRIMARY KEY,
+    nombre fuerza_pacifico.dom_texto_no_vacio NOT NULL UNIQUE,
+    duracion_dias INT NOT NULL CHECK (duracion_dias BETWEEN 30 AND 365),
+    precio fuerza_pacifico.dom_precio NOT NULL,
+    tipo_plan fuerza_pacifico.tipo_plan NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fuerza_pacifico.membresia (
+    id SERIAL PRIMARY KEY,
+    socio_id INT NOT NULL,
+    plan_id INT NOT NULL,
+    fecha_inicio DATE NOT NULL,
+    fecha_fin DATE NOT NULL,
+    valor_pagado fuerza_pacifico.dom_precio NOT NULL,
+    CONSTRAINT fk_membresia_socio
+        FOREIGN KEY (socio_id) REFERENCES fuerza_pacifico.socio(id),
+    CONSTRAINT fk_membresia_plan
+        FOREIGN KEY (plan_id) REFERENCES fuerza_pacifico.plan(id),
+    CONSTRAINT chk_membresia_fechas
+        CHECK (fecha_fin > fecha_inicio)
+);
+
+CREATE TABLE IF NOT EXISTS fuerza_pacifico.entrenador (
+    id SERIAL PRIMARY KEY,
+    nombres fuerza_pacifico.dom_texto_no_vacio NOT NULL,
+    apellidos fuerza_pacifico.dom_texto_no_vacio NOT NULL,
+    especialidad VARCHAR(100) NOT NULL CHECK (LENGTH(TRIM(especialidad)) > 0),
+    turno fuerza_pacifico.turno NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fuerza_pacifico.asistencia (
+    id SERIAL PRIMARY KEY,
+    socio_id INT NOT NULL,
+    entrenador_id INT,
+    fecha DATE NOT NULL,
+    hora_entrada TIME NOT NULL,
+    hora_salida TIME NOT NULL,
+    CONSTRAINT fk_asistencia_socio
+        FOREIGN KEY (socio_id) REFERENCES fuerza_pacifico.socio(id),
+    CONSTRAINT fk_asistencia_entrenador
+        FOREIGN KEY (entrenador_id) REFERENCES fuerza_pacifico.entrenador(id),
+    CONSTRAINT chk_asistencia_horas
+        CHECK (hora_salida > hora_entrada)
+);
+
+--Validación de edad mínima--
+CREATE OR REPLACE FUNCTION fuerza_pacifico.fn_validar_edad_socio()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.fecha_nacimiento > CURRENT_DATE THEN
+        RAISE EXCEPTION 'La fecha_nacimiento (%) no puede ser futura', NEW.fecha_nacimiento;
+    END IF;
+
+    IF AGE(CURRENT_DATE, NEW.fecha_nacimiento) < INTERVAL '14 years' THEN
+        RAISE EXCEPTION 'El socio debe tener al menos 14 años (fecha_nacimiento: %)', NEW.fecha_nacimiento;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_validar_edad_socio
+BEFORE INSERT OR UPDATE OF fecha_nacimiento ON fuerza_pacifico.socio
+FOR EACH ROW
+EXECUTE FUNCTION fuerza_pacifico.fn_validar_edad_socio();
+
+-- Inserción de datos coherentes--
+
+-- Socios---
+INSERT INTO fuerza_pacifico.socio (documento, nombres, apellidos, fecha_nacimiento, genero, telefono, estado) VALUES
+('1143829104', 'Valeria', 'Riascos Mina', '2001-03-14', 'femenino', '3158401122', 'activo'),
+('1005928371', 'Carlos Andrés', 'Hurtado Lozano', '1997-08-22', 'masculino', '3182904455', 'activo'),
+('1107512098', 'Mariana', 'Cuero Sandoval', '2009-05-19', 'femenino', '3126748899', 'activo'),
+('94481023', 'Diego Fernando', 'Palacios Vélez', '1992-11-02', 'masculino', '3205197733', 'inactivo'),
+('1118492035', 'Samuel', 'Angulo Caicedo', '2004-01-28', 'otro', '3179023344', 'suspendido');
+
+--planes---
+INSERT INTO fuerza_pacifico.plan (nombre, duracion_dias, precio, tipo_plan) VALUES
+('Plan Mensual Básico', 30, 85000.00, 'mensual'),
+('Plan Trimestral Fuerza', 90, 225000.00, 'trimestral'),
+('Plan Semestral Pacífico', 180, 410000.00, 'semestral'),
+('Plan Anual Total', 365, 740000.00, 'anual'),
+('Plan Mensual Fit Plus', 30, 110000.00, 'mensual');
+
+--membresias--
+
+INSERT INTO fuerza_pacifico.membresia (socio_id, plan_id, fecha_inicio, fecha_fin, valor_pagado) VALUES
+(1, 2, '2026-09-01', '2026-11-30', 225000.00),
+(1, 1, '2026-12-01', '2026-12-31', 85000.00),
+(2, 4, '2026-02-01', '2027-01-31', 740000.00),
+(3, 1, '2026-11-15', '2026-12-15', 85000.00),
+(4, 3, '2026-03-10', '2026-09-06', 410000.00);
+
+-- Entrenadores--
+INSERT INTO fuerza_pacifico.entrenador (nombres, apellidos, especialidad, turno) VALUES
+('Brayan Alexis', 'Montaño Mina', 'Hipertrofia y acondicionamiento físico', 'manana'),
+('Juliana', 'Ospina Garcés', 'Entrenamiento funcional y movilidad', 'manana'),
+('Esteban', 'Balanta Rivas', 'Fuerza, potencia y pesas', 'tarde'),
+('Daniela', 'Bonilla Córdoba', 'Cardio, pérdida de grasa y core', 'tarde'),
+('Kevin', 'Rentería Lasso', 'Calistenia y acondicionamiento general', 'noche');
+
+-- Asistencias---
+INSERT INTO fuerza_pacifico.asistencia (socio_id, entrenador_id, fecha, hora_entrada, hora_salida) VALUES
+(1, 1, '2026-12-08', '06:30:00', '08:00:00'),
+(2, NULL, '2026-12-08', '07:15:00', '08:25:00'),
+(3, 3, '2026-12-08', '16:00:00', '17:30:00'),
+(1, 2, '2026-12-09', '07:00:00', '08:15:00'),
+(5, 5, '2026-12-09', '18:30:00', '20:00:00');
